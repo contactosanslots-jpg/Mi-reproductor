@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="fondo">#12131A</color>
+    <color name="tarjeta">#1D1F2A</color>
+    <color name="texto">#F3F1EC</color>
+    <color name="gris">#A9A8B3</color>
+    <color name="coral">#FF5A3C</color>
+    <color name="amarillo">#FFD23F</color>
+</resources>
