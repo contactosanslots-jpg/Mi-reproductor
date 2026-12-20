@@ -37,6 +37,7 @@ import androidx.mediarouter.app.MediaRouteButton
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
+import com.google.android.gms.cast.MediaQueueItem
 import com.google.android.gms.cast.MediaSeekOptions
 import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastButtonFactory
@@ -102,6 +103,10 @@ class MainActivity : AppCompatActivity() {
     private var esperado: String? = null
     private var ultimaPos = 0L
     private var calmaHasta = 0L
+
+    // Lista que se mandó a la tele (así muestra "A continuación" y pasa sola al siguiente)
+    private var colaInicio = 0
+    private var colaUrls: List<String> = emptyList()
 
     // Volumen
     private var moviendoVolumen = false
@@ -549,7 +554,7 @@ class MainActivity : AppCompatActivity() {
     private fun reproducir(desde: Long = 0L) {
         val m = actual ?: return
         titulo.text = m.titulo
-        tTot.text = if (m.esRadio) "EN VIVO" else tiempo(m.duracion)
+        tTot.text = if (m.esRadio) "EN VIVO" else "-" + tiempo(m.duracion)
         barra.max = m.duracion.toInt().coerceAtLeast(1)
         barra.progress = 0
         if (transmitiendo) transmitir(m, desde) else local(m)
@@ -590,22 +595,9 @@ class MainActivity : AppCompatActivity() {
         pintarPlay()
     }
 
-    private fun transmitir(m: Media, desde: Long) {
-        val r = remoto ?: return
-        pararLocal()
-        val ip = ipLocal()
-        if (ip == null) {
-            aviso("Conectate al Wi-Fi de tu casa para transmitir")
-            return
-        }
-        val srv = App.servidor(this)
-        val base = "http://$ip:${Servidor.PUERTO}/${srv.secreto}/"
-        val url = if (m.esRadio) m.uri.toString() else base + m.clave
-        esperado = url
-        quieroPausa = false
-        ultimaPos = desde
-        calmaHasta = SystemClock.uptimeMillis() + 4000
+    private fun urlDe(m: Media, base: String) = if (m.esRadio) m.uri.toString() else base + m.clave
 
+    private fun infoDe(m: Media, base: String): MediaInfo {
         val datos = MediaMetadata(
             if (m.esVideo) MediaMetadata.MEDIA_TYPE_MOVIE else MediaMetadata.MEDIA_TYPE_MUSIC_TRACK
         ).apply {
@@ -623,21 +615,67 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        val info = MediaInfo.Builder(url)
+        return MediaInfo.Builder(urlDe(m, base))
             .setStreamType(if (m.esRadio) MediaInfo.STREAM_TYPE_LIVE else MediaInfo.STREAM_TYPE_BUFFERED)
             .setContentType(m.mime)
             .setMetadata(datos)
             .build()
-        r.load(
-            MediaLoadRequestData.Builder()
-                .setMediaInfo(info)
+    }
+
+    /**
+     * Manda a la tele el tema actual y los que siguen (hasta 30) como una lista.
+     * Así el reproductor de Google muestra "A continuación" al final de cada tema
+     * y pasa al siguiente sin cortes.
+     */
+    private fun transmitir(m: Media, desde: Long) {
+        val r = remoto ?: return
+        pararLocal()
+        val ip = ipLocal()
+        if (ip == null) {
+            aviso("Conectate al Wi-Fi de tu casa para transmitir")
+            return
+        }
+        val srv = App.servidor(this)
+        val base = "http://$ip:${Servidor.PUERTO}/${srv.secreto}/"
+        // Las radios no terminan nunca: van solas. Lo demás, con los que siguen.
+        val trozo = if (m.esRadio) listOf(m) else cola.subList(pos, minOf(cola.size, pos + 30))
+        colaInicio = pos
+        colaUrls = trozo.map { urlDe(it, base) }
+        esperado = colaUrls.first()
+        quieroPausa = false
+        ultimaPos = desde
+        calmaHasta = SystemClock.uptimeMillis() + 4000
+
+        val items = trozo.map { x ->
+            MediaQueueItem.Builder(infoDe(x, base))
                 .setAutoplay(true)
-                .setCurrentTime(if (m.esRadio) 0L else desde)
+                .setPreloadTime(15.0)
                 .build()
-        )
+        }.toTypedArray()
+        @Suppress("DEPRECATION")
+        r.queueLoad(items, 0, MediaStatus.REPEAT_MODE_REPEAT_OFF, if (m.esRadio) 0L else desde, null)
+
         terminado = null
         estado.text = "En la tele: " + (sesion?.castDevice?.friendlyName ?: "Flow")
         ContextCompat.startForegroundService(this, Intent(this, KeepAliveService::class.java))
+    }
+
+    /** Cuando la tele pasa sola al siguiente tema, la app se pone al día. */
+    private fun seguirLaTele(r: RemoteMediaClient) {
+        val id = r.mediaInfo?.contentId ?: return
+        val k = colaUrls.indexOf(id)
+        if (k < 0) return
+        val nuevo = colaInicio + k
+        if (nuevo != pos && nuevo < cola.size) {
+            pos = nuevo
+            esperado = id
+            quieroPausa = false
+            calmaHasta = SystemClock.uptimeMillis() + 3000
+            val m = cola[pos]
+            titulo.text = m.titulo
+            tTot.text = if (m.esRadio) "EN VIVO" else "-" + tiempo(m.duracion)
+            adaptador.notifyDataSetChanged()
+        }
     }
 
     private fun playPausa() {
@@ -714,6 +752,13 @@ class MainActivity : AppCompatActivity() {
                 if (p >= 0) {
                     barra.progress = p
                     tAct.text = tiempo(p.toLong())
+                    val m = actual
+                    val dur = when {
+                        player != null -> try { player?.duration ?: 0 } catch (_: Exception) { 0 }
+                        cajaVideo.visibility == View.VISIBLE -> video.duration
+                        else -> 0
+                    }.toLong().takeIf { it > 0 } ?: (m?.duracion ?: 0L)
+                    if (m != null && !m.esRadio && dur > 0) tTot.text = "-" + tiempo((dur - p).coerceAtLeast(0))
                 }
             }
             leerVolumen()
@@ -728,7 +773,7 @@ class MainActivity : AppCompatActivity() {
         if (!arrastrando) {
             if (d > 0 && actual?.esRadio != true) {
                 barra.max = d.toInt()
-                tTot.text = tiempo(d)
+                tTot.text = "-" + tiempo((d - p).coerceAtLeast(0))
             }
             barra.progress = p.toInt()
             tAct.text = tiempo(p)
@@ -739,14 +784,15 @@ class MainActivity : AppCompatActivity() {
         override fun onStatusUpdated() {
             val r = remoto ?: return
             pintarPlay()
-            // Cuando termina un tema en la tele, pasa al siguiente solo
+            seguirLaTele(r)
+            // Se terminó la lista que tenía la tele: si quedan temas, mandamos los que siguen
             val id = r.mediaInfo?.contentId
             if (r.playerState == MediaStatus.PLAYER_STATE_IDLE &&
                 r.idleReason == MediaStatus.IDLE_REASON_FINISHED &&
-                id != null && id != terminado
+                id != terminado
             ) {
                 terminado = id
-                siguiente(true)
+                if (colaUrls.isNotEmpty() && pos == colaInicio + colaUrls.size - 1) siguiente(true)
                 return
             }
             if (bloqueo) defender(r)
@@ -760,10 +806,10 @@ class MainActivity : AppCompatActivity() {
         if (SystemClock.uptimeMillis() < calmaHasta) return
         val id = r.mediaInfo?.contentId
         when {
-            r.playerState == MediaStatus.PLAYER_STATE_PAUSED && !quieroPausa && id == nuestro -> {
+            r.playerState == MediaStatus.PLAYER_STATE_PAUSED && !quieroPausa && id in colaUrls -> {
                 r.play()
             }
-            id != null && id != nuestro && r.playerState != MediaStatus.PLAYER_STATE_IDLE -> {
+            id != null && id !in colaUrls && r.playerState != MediaStatus.PLAYER_STATE_IDLE -> {
                 calmaHasta = SystemClock.uptimeMillis() + 4000
                 aviso("Alguien quiso cambiar lo que suena. Vuelvo a tu tema.")
                 handler.postDelayed({ if (bloqueo && actual == m) transmitir(m, ultimaPos) }, 800)
@@ -771,7 +817,7 @@ class MainActivity : AppCompatActivity() {
             r.playerState == MediaStatus.PLAYER_STATE_IDLE &&
                 (r.idleReason == MediaStatus.IDLE_REASON_CANCELED ||
                     r.idleReason == MediaStatus.IDLE_REASON_INTERRUPTED) &&
-                (id == null || id == nuestro) -> {
+                (id == null || id == nuestro || id in colaUrls) -> {
                 calmaHasta = SystemClock.uptimeMillis() + 4000
                 handler.postDelayed({
                     val rr = remoto ?: return@postDelayed
