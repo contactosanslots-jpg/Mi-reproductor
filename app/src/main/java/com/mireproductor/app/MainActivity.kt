@@ -77,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var lista: ListView
     private lateinit var web: WebView
     private lateinit var pantallaCompleta: FrameLayout
+    private lateinit var btnYtTele: Button
     private lateinit var adaptador: ArrayAdapter<Media>
     private lateinit var volumen: SeekBar
     private lateinit var txtVolumen: TextView
@@ -174,6 +175,8 @@ class MainActivity : AppCompatActivity() {
         lista = findViewById(R.id.lista)
         web = findViewById(R.id.web)
         pantallaCompleta = findViewById(R.id.pantallaCompleta)
+        btnYtTele = findViewById(R.id.btnYtTele)
+        btnYtTele.setOnClickListener { mandarYoutubeALaTele() }
         volumen = findViewById(R.id.volumen)
         txtVolumen = findViewById(R.id.txtVolumen)
         audio = getSystemService(AUDIO_SERVICE) as AudioManager
@@ -353,6 +356,7 @@ class MainActivity : AppCompatActivity() {
 
         lista.visibility = if (yt) View.GONE else View.VISIBLE
         web.visibility = if (yt) View.VISIBLE else View.GONE
+        actualizarBotonYoutube()
         btnAgregar.visibility = if (yt) View.GONE else View.VISIBLE
         // En YouTube se esconde el reproductor para dejarle lugar al video
         tarjeta.visibility = if (yt) View.GONE else View.VISIBLE
@@ -456,6 +460,16 @@ class MainActivity : AppCompatActivity() {
             useWideViewPort = true
         }
         web.webViewClient = object : WebViewClient() {
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                actualizarBotonYoutube()
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                super.onPageFinished(view, url)
+                actualizarBotonYoutube()
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                 val u = req.url
                 val host = u.host.orEmpty()
@@ -499,6 +513,42 @@ class MainActivity : AppCompatActivity() {
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(buscar.windowToken, 0)
         buscar.clearFocus()
+    }
+
+    /** Saca el código del video de la página de YouTube que estás viendo. */
+    private fun idVideoYoutube(): String? {
+        val u = Uri.parse(web.url ?: return null)
+        u.getQueryParameter("v")?.takeIf { it.isNotBlank() }?.let { return it }
+        val partes = u.pathSegments
+        val i = partes.indexOf("shorts")
+        if (i >= 0 && i + 1 < partes.size) return partes[i + 1]
+        return null
+    }
+
+    private fun actualizarBotonYoutube() {
+        btnYtTele.visibility =
+            if (pestana == YOUTUBE && idVideoYoutube() != null) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * YouTube no deja que otras apps manden sus videos a la tele,
+     * así que lo pasamos a la app de YouTube (desde el mismo segundo) y ella lo transmite.
+     */
+    private fun mandarYoutubeALaTele() {
+        val id = idVideoYoutube() ?: return
+        web.evaluateJavascript(
+            "(function(){var v=document.querySelector('video');if(!v)return 0;v.pause();return Math.floor(v.currentTime);})()"
+        ) { r ->
+            val seg = r?.trim('"')?.toDoubleOrNull()?.toInt() ?: 0
+            val link = "https://www.youtube.com/watch?v=$id" + if (seg > 0) "&t=${seg}s" else ""
+            val abrir = Intent(Intent.ACTION_VIEW, Uri.parse(link))
+            try {
+                startActivity(Intent(abrir).setPackage("com.google.android.youtube"))
+                aviso("Si no arranca en la tele, tocá el botón de transmitir en YouTube y elegí el Flow")
+            } catch (_: Exception) {
+                try { startActivity(abrir) } catch (_: Exception) { aviso("Instalá la app de YouTube para mandarlo a la tele") }
+            }
+        }
     }
 
     private fun pausarYoutube() {

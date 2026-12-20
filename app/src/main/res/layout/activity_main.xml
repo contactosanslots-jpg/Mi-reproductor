@@ -319,6 +319,21 @@
         android:divider="@color/tarjeta"
         android:dividerHeight="1dp" />
 
+    <!-- Botón para mandar el video de YouTube a la tele -->
+    <Button
+        android:id="@+id/btnYtTele"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginHorizontal="16dp"
+        android:layout_marginTop="6dp"
+        android:backgroundTint="@color/coral"
+        android:text="📺  Mandar este video a la tele"
+        android:textAllCaps="false"
+        android:textColor="#FFFFFF"
+        android:textSize="16sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <!-- YouTube adentro de la app -->
     <WebView
         android:id="@+id/web"
