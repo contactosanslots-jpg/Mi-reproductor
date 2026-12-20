@@ -16,6 +16,10 @@ class Servidor(private val ctx: Context) : NanoHTTPD(PUERTO) {
     @Volatile
     var buscar: (String) -> Media? = { null }
 
+    /** Devuelve la imagen de fondo número N (bytes y tipo). La completa la pantalla principal. */
+    @Volatile
+    var fondo: (Int) -> Pair<ByteArray, String>? = { null }
+
     /**
      * Código secreto que cambia cada vez que se abre la app.
      * Solo el deco que recibe el link de esta app lo conoce: si otro celu o compu
@@ -29,6 +33,13 @@ class Servidor(private val ctx: Context) : NanoHTTPD(PUERTO) {
             return texto(Response.Status.FORBIDDEN, "Acceso no permitido")
         }
         val clave = partes[1].substringBefore('.')
+        if (clave.startsWith("f")) {
+            val n = clave.drop(1).toIntOrNull() ?: return texto(Response.Status.NOT_FOUND, "No encontrado")
+            val (bytes, mime) = fondo(n) ?: return texto(Response.Status.NOT_FOUND, "No encontrado")
+            return NanoHTTPD.newFixedLengthResponse(
+                Response.Status.OK, mime, java.io.ByteArrayInputStream(bytes), bytes.size.toLong()
+            ).apply { cabeceras(this) }
+        }
         val m = buscar(clave) ?: return texto(Response.Status.NOT_FOUND, "No encontrado")
 
         val tam = m.tam

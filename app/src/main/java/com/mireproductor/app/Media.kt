@@ -1,13 +1,16 @@
 package com.mireproductor.app
 
-import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.provider.MediaStore
+import android.provider.OpenableColumns
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
-/** Un tema o video guardado en el celu. */
+/** Un tema o video que agregaste a tu lista. */
 data class Media(
     val id: Long,
     val uri: Uri,
@@ -20,72 +23,113 @@ data class Media(
 ) {
     /** Clave que usa el servidor: "a123" para música, "v123" para video. */
     val clave: String get() = (if (esVideo) "v" else "a") + id
+
+    fun aJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("uri", uri.toString())
+        .put("titulo", titulo)
+        .put("detalle", detalle)
+        .put("duracion", duracion)
+        .put("tam", tam)
+        .put("mime", mime)
+        .put("video", esVideo)
+
+    companion object {
+        fun deJson(o: JSONObject) = Media(
+            id = o.getLong("id"),
+            uri = Uri.parse(o.getString("uri")),
+            titulo = o.optString("titulo", "Sin nombre"),
+            detalle = o.optString("detalle", ""),
+            duracion = o.optLong("duracion", 0L),
+            tam = o.optLong("tam", 0L),
+            mime = o.optString("mime", "audio/mpeg"),
+            esVideo = o.optBoolean("video", false),
+        )
+    }
 }
 
-object Biblioteca {
+/**
+ * Tus listas: solo lo que vos elegís con "+ Agregar".
+ * Se guardan en el celu, así siguen ahí la próxima vez que abrís la app.
+ */
+object Elegidos {
+    private const val PREFS = "mis_listas"
 
-    /** Lee la música o los videos que hay en el celu, lo más nuevo primero. */
-    fun cargar(ctx: Context, video: Boolean): List<Media> {
-        val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-
-        val columnas = mutableListOf(
-            MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.TITLE,
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.SIZE,
-            MediaStore.MediaColumns.MIME_TYPE,
-            "duration",
-        )
-        if (!video) columnas += MediaStore.Audio.AudioColumns.ARTIST
-
-        // Música: más de 30 segundos (así no aparecen ringtones ni audios de WhatsApp cortos)
-        val minimo = if (video) "1000" else "30000"
+    fun cargar(ctx: Context): MutableList<Media> {
+        val txt = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("lista", "[]") ?: "[]"
         val lista = mutableListOf<Media>()
         try {
-            ctx.contentResolver.query(
-                base,
-                columnas.toTypedArray(),
-                "duration >= ?",
-                arrayOf(minimo),
-                MediaStore.MediaColumns.DATE_ADDED + " DESC",
-            )?.use { c ->
-                val iId = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                val iTit = c.getColumnIndexOrThrow(MediaStore.MediaColumns.TITLE)
-                val iNom = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-                val iTam = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-                val iMime = c.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
-                val iDur = c.getColumnIndexOrThrow("duration")
-                val iArt = if (video) -1 else c.getColumnIndex(MediaStore.Audio.AudioColumns.ARTIST)
-
-                while (c.moveToNext()) {
-                    val id = c.getLong(iId)
-                    val titulo = c.getString(iTit)?.takeIf { it.isNotBlank() }
-                        ?: c.getString(iNom)?.substringBeforeLast('.')
-                        ?: "Sin nombre"
-                    val dur = c.getLong(iDur)
-                    val artista = if (iArt >= 0) c.getString(iArt) else null
-                    val detalle = listOfNotNull(
-                        artista?.takeIf { it.isNotBlank() && it != "<unknown>" },
-                        tiempo(dur),
-                    ).joinToString(" · ")
-                    val mime = c.getString(iMime) ?: if (video) "video/mp4" else "audio/mpeg"
-                    lista += Media(
-                        id = id,
-                        uri = ContentUris.withAppendedId(base, id),
-                        titulo = titulo,
-                        detalle = detalle,
-                        duracion = dur,
-                        tam = c.getLong(iTam),
-                        mime = mime,
-                        esVideo = video,
-                    )
-                }
-            }
-        } catch (e: Exception) {
-            // Sin permiso o sin almacenamiento: devolvemos la lista vacía
+            val arr = JSONArray(txt)
+            for (i in 0 until arr.length()) lista += Media.deJson(arr.getJSONObject(i))
+        } catch (_: Exception) {
         }
         return lista
+    }
+
+    fun guardar(ctx: Context, lista: List<Media>) {
+        val arr = JSONArray()
+        lista.forEach { arr.put(it.aJson()) }
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("lista", arr.toString()).apply()
+    }
+
+    private fun nuevoId(ctx: Context): Long {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val id = p.getLong("proximo", 1L)
+        p.edit().putLong("proximo", id + 1).apply()
+        return id
+    }
+
+    /** Arma un Media a partir de un archivo que elegiste. Tarda un poco: llamarlo fuera de la pantalla. */
+    fun desdeArchivo(ctx: Context, uri: Uri, video: Boolean): Media? {
+        val cr = ctx.contentResolver
+        try {
+            cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {
+        }
+        var nombre: String? = null
+        var tam = 0L
+        try {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    nombre = c.getString(0)
+                    tam = if (c.isNull(1)) 0L else c.getLong(1)
+                }
+            }
+        } catch (_: Exception) {
+            return null
+        }
+        var duracion = 0L
+        var artista: String? = null
+        var tituloMeta: String? = null
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(ctx, uri)
+            duracion = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            artista = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            tituloMeta = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+        } catch (_: Exception) {
+        } finally {
+            try { mmr.release() } catch (_: Exception) {}
+        }
+        val titulo = arreglarTexto(
+            tituloMeta?.takeIf { it.isNotBlank() }
+                ?: nombre?.substringBeforeLast('.')
+                ?: "Sin nombre"
+        )
+        artista = artista?.let { arreglarTexto(it) }
+        val detalle = listOfNotNull(
+            artista?.takeIf { it.isNotBlank() && it != "<unknown>" },
+            if (duracion > 0) tiempo(duracion) else null,
+        ).joinToString(" · ")
+        val mime = cr.getType(uri) ?: if (video) "video/mp4" else "audio/mpeg"
+        return Media(nuevoId(ctx), uri, titulo, detalle, duracion, tam, mime, video)
+    }
+
+    fun soltar(ctx: Context, m: Media) {
+        try {
+            ctx.contentResolver.releasePersistableUriPermission(m.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {
+        }
     }
 }
 

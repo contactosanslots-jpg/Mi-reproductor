@@ -1,29 +1,40 @@
 package com.mireproductor.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.MotionEvent
-import android.view.WindowManager
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
+import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
@@ -38,13 +49,18 @@ import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
+import com.google.android.gms.common.images.WebImage
+import org.json.JSONArray
+import java.net.URLEncoder
 
 class MainActivity : AppCompatActivity() {
 
-    // Vistas
+    // ---------- Vistas ----------
     private lateinit var btnCast: MediaRouteButton
+    private lateinit var btnBloqueo: Button
     private lateinit var cajaVideo: FrameLayout
     private lateinit var video: VideoView
+    private lateinit var tarjeta: LinearLayout
     private lateinit var estado: TextView
     private lateinit var titulo: TextView
     private lateinit var tAct: TextView
@@ -53,57 +69,88 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPlay: Button
     private lateinit var tabMusica: Button
     private lateinit var tabVideos: Button
+    private lateinit var tabYoutube: Button
     private lateinit var buscar: EditText
+    private lateinit var btnAgregar: Button
     private lateinit var vacio: TextView
     private lateinit var lista: ListView
+    private lateinit var web: WebView
+    private lateinit var pantallaCompleta: FrameLayout
     private lateinit var adaptador: ArrayAdapter<Media>
-    private lateinit var btnBloqueo: Button
-    private lateinit var protector: FrameLayout
-    private lateinit var rebotarGrande: RebotarView
-    private lateinit var rebotarChico: RebotarView
 
-    // Datos
-    private var musica: List<Media> = emptyList()
-    private var videos: List<Media> = emptyList()
+    // ---------- Datos ----------
+    private var todos: MutableList<Media> = mutableListOf()
+    private val musica get() = todos.filter { !it.esVideo }
+    private val videos get() = todos.filter { it.esVideo }
     private var mostrados: List<Media> = emptyList()
-    private var verVideos = false
+    private var pestana = MUSICA
     private var filtro = ""
     private var cola: List<Media> = emptyList()
     private var pos = -1
+    private var youtubeCargado = false
 
-    // Reproducción
+    // ---------- Reproducción ----------
     private var player: MediaPlayer? = null
     private var castCtx: CastContext? = null
     private var sesion: CastSession? = null
     private var terminado: String? = null
     private var arrastrando = false
+    private val handler = Handler(Looper.getMainLooper())
 
     // Modo bloqueo: si alguien pausa o corta desde otro lado, la app vuelve a darle play
     private var bloqueo = true
     private var quieroPausa = false
     private var esperado: String? = null
     private var ultimaPos = 0L
-    private var calmaHasta = 0L // unos segundos sin "defender" después de un cambio nuestro
-    private var ultimoToque = SystemClock.uptimeMillis()
-    private val handler = Handler(Looper.getMainLooper())
+    private var calmaHasta = 0L
+
+    // Fondos de pantalla para la tele
+    private var fondoModo = "app" // "app", "mios" o "ninguno"
+    private var misFondos: MutableList<Uri> = mutableListOf()
+    private var fondoSig = 0
+
+    // Pantalla completa de YouTube
+    private var vistaCompleta: View? = null
+    private var avisoCompleta: WebChromeClient.CustomViewCallback? = null
 
     private val actual: Media? get() = cola.getOrNull(pos)
     private val remoto: RemoteMediaClient?
         get() = sesion?.takeIf { it.isConnected }?.remoteMediaClient
     private val transmitiendo: Boolean get() = remoto != null
 
-    private val pedirPermisos =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            cargarBiblioteca()
+    // ---------- Selectores de archivos ----------
+    private var agregandoVideos = false
+    private val elegirArchivos =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) agregar(uris, agregandoVideos)
         }
+    private val elegirFondos =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isEmpty()) return@registerForActivityResult
+            for (u in uris) {
+                try {
+                    contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {
+                }
+                if (u !in misFondos) misFondos.add(u)
+            }
+            fondoModo = "mios"
+            guardarFondos()
+            aviso("Listo: ${misFondos.size} foto(s) de fondo. Cambian con cada tema.")
+        }
+    private val pedirAvisos =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         btnCast = findViewById(R.id.btnCast)
+        btnBloqueo = findViewById(R.id.btnBloqueo)
         cajaVideo = findViewById(R.id.cajaVideo)
         video = findViewById(R.id.video)
+        tarjeta = findViewById(R.id.tarjeta)
         estado = findViewById(R.id.estado)
         titulo = findViewById(R.id.titulo)
         tAct = findViewById(R.id.tAct)
@@ -112,30 +159,13 @@ class MainActivity : AppCompatActivity() {
         btnPlay = findViewById(R.id.btnPlay)
         tabMusica = findViewById(R.id.tabMusica)
         tabVideos = findViewById(R.id.tabVideos)
+        tabYoutube = findViewById(R.id.tabYoutube)
         buscar = findViewById(R.id.buscar)
+        btnAgregar = findViewById(R.id.btnAgregar)
         vacio = findViewById(R.id.vacio)
         lista = findViewById(R.id.lista)
-        btnBloqueo = findViewById(R.id.btnBloqueo)
-        protector = findViewById(R.id.protector)
-        rebotarGrande = findViewById(R.id.rebotarGrande)
-        rebotarChico = findViewById(R.id.rebotarChico)
-
-        rebotarChico.escala = 0.55f
-        rebotarChico.opacidad = 190
-        video.keepScreenOn = true
-        protector.setOnClickListener { cerrarProtector() }
-
-        bloqueo = getPreferences(MODE_PRIVATE).getBoolean("bloqueo", true)
-        pintarBloqueo()
-        btnBloqueo.setOnClickListener {
-            bloqueo = !bloqueo
-            getPreferences(MODE_PRIVATE).edit().putBoolean("bloqueo", bloqueo).apply()
-            pintarBloqueo()
-            aviso(
-                if (bloqueo) "Bloqueo activado: solo esta app controla la tele"
-                else "Bloqueo desactivado"
-            )
-        }
+        web = findViewById(R.id.web)
+        pantallaCompleta = findViewById(R.id.pantallaCompleta)
 
         // Google Cast (el botón de transmitir al deco Flow)
         try {
@@ -147,13 +177,36 @@ class MainActivity : AppCompatActivity() {
             aviso("Este celu no tiene Google Cast disponible")
         }
 
-        // Servidor para que el deco pueda leer los archivos
-        App.servidor(this).buscar = { clave ->
+        // Tus listas y tus fondos
+        todos = Elegidos.cargar(this)
+        cargarFondos()
+
+        // Servidor para que el deco pueda leer tus archivos y tus fondos
+        val srv = App.servidor(this)
+        srv.buscar = { clave ->
             val id = clave.drop(1).toLongOrNull()
-            val fuente = if (clave.startsWith("v")) videos else musica
-            fuente.firstOrNull { it.id == id }
+            val esVideo = clave.startsWith("v")
+            todos.firstOrNull { it.id == id && it.esVideo == esVideo }
+        }
+        srv.fondo = { n -> datosFondo(n) }
+
+        // Bloqueo
+        bloqueo = getPreferences(MODE_PRIVATE).getBoolean("bloqueo", true)
+        pintarBloqueo()
+        btnBloqueo.setOnClickListener {
+            bloqueo = !bloqueo
+            getPreferences(MODE_PRIVATE).edit().putBoolean("bloqueo", bloqueo).apply()
+            pintarBloqueo()
+            aviso(if (bloqueo) "Bloqueo activado: solo esta app controla la tele" else "Bloqueo desactivado")
         }
 
+        // Botón de fondos de pantalla para la tele
+        findViewById<Button>(R.id.btnFondos).apply {
+            backgroundTintList = ColorStateList.valueOf(color(R.color.tarjeta))
+            setOnClickListener { menuFondos() }
+        }
+
+        // Lista
         adaptador = object : ArrayAdapter<Media>(this, R.layout.fila, R.id.nombre) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val v = super.getView(position, convertView, parent)
@@ -173,13 +226,42 @@ class MainActivity : AppCompatActivity() {
             pos = i
             reproducir()
         }
+        lista.setOnItemLongClickListener { _, _, i, _ ->
+            mostrados.getOrNull(i)?.let { preguntarQuitar(it) }
+            true
+        }
 
+        // Controles
         btnPlay.setOnClickListener { playPausa() }
         findViewById<Button>(R.id.btnSig).setOnClickListener { siguiente(false) }
         findViewById<Button>(R.id.btnAnt).setOnClickListener { anterior() }
-        tabMusica.setOnClickListener { verVideos = false; refrescarLista() }
-        tabVideos.setOnClickListener { verVideos = true; refrescarLista() }
-        buscar.doAfterTextChanged { filtro = it?.toString().orEmpty().trim(); refrescarLista() }
+        tabMusica.setOnClickListener { cambiarPestana(MUSICA) }
+        tabVideos.setOnClickListener { cambiarPestana(VIDEOS) }
+        tabYoutube.setOnClickListener { cambiarPestana(YOUTUBE) }
+        btnAgregar.setOnClickListener {
+            agregandoVideos = pestana == VIDEOS
+            try {
+                elegirArchivos.launch(arrayOf(if (agregandoVideos) "video/*" else "audio/*"))
+            } catch (e: Exception) {
+                aviso("No se pudo abrir el selector de archivos")
+            }
+        }
+
+        // Buscador: filtra tu lista, o busca en YouTube en la pestaña YouTube
+        buscar.doAfterTextChanged {
+            if (pestana != YOUTUBE) {
+                filtro = it?.toString().orEmpty().trim()
+                refrescarLista()
+            }
+        }
+        buscar.setOnEditorActionListener { _, accion, ev ->
+            val enter = accion == EditorInfo.IME_ACTION_SEARCH ||
+                (ev?.keyCode == KeyEvent.KEYCODE_ENTER && ev.action == KeyEvent.ACTION_DOWN)
+            if (enter && pestana == YOUTUBE) {
+                buscarEnYoutube(buscar.text.toString())
+                true
+            } else enter
+        }
 
         barra.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar, p: Int, delUsuario: Boolean) {
@@ -192,19 +274,33 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        refrescarLista()
-        if (tienePermisos()) cargarBiblioteca() else pedirPermisos.launch(permisos())
+        prepararYoutube()
+
+        // Botón Atrás: cierra pantalla completa, vuelve atrás en YouTube, o sale
+        onBackPressedDispatcher.addCallback(this) {
+            when {
+                vistaCompleta != null -> salirPantallaCompleta()
+                pestana == YOUTUBE && web.canGoBack() -> web.goBack()
+                else -> {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        }
+
+        cambiarPestana(MUSICA)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) pedirAvisos.launch(Manifest.permission.POST_NOTIFICATIONS)
         handler.post(reloj)
     }
 
     override fun onResume() {
         super.onResume()
-        // Si ya estaba transmitiendo (por ejemplo, al volver a la app), nos enganchamos
         castCtx?.sessionManager?.currentCastSession?.let { s ->
             if (s.isConnected && sesion == null) enganchar(s)
         }
-        // Así aparecen las canciones que descargaste mientras la app estaba cerrada
-        if (tienePermisos()) cargarBiblioteca()
     }
 
     override fun onDestroy() {
@@ -213,6 +309,7 @@ class MainActivity : AppCompatActivity() {
         soltarRemoto()
         castCtx?.sessionManager?.removeSessionManagerListener(oyenteSesion, CastSession::class.java)
         pararLocal()
+        web.destroy()
         if (!seguirEnLaTele) {
             stopService(Intent(this, KeepAliveService::class.java))
             App.servidor?.stop()
@@ -221,52 +318,63 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    // ---------- Biblioteca ----------
+    // ---------- Pestañas y lista ----------
 
-    private fun permisos(): Array<String> =
-        if (Build.VERSION.SDK_INT >= 33) arrayOf(
-            Manifest.permission.READ_MEDIA_AUDIO,
-            Manifest.permission.READ_MEDIA_VIDEO,
-            Manifest.permission.POST_NOTIFICATIONS,
-        ) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    private fun cambiarPestana(p: Int) {
+        pestana = p
+        val yt = p == YOUTUBE
+        pintarPestana(tabMusica, p == MUSICA)
+        pintarPestana(tabVideos, p == VIDEOS)
+        pintarPestana(tabYoutube, yt)
 
-    private fun tienePermisos(): Boolean {
-        val necesarios = if (Build.VERSION.SDK_INT >= 33)
-            listOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO)
-        else listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-        return necesarios.any {
-            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        lista.visibility = if (yt) View.GONE else View.VISIBLE
+        web.visibility = if (yt) View.VISIBLE else View.GONE
+        btnAgregar.visibility = if (yt) View.GONE else View.VISIBLE
+        // En YouTube se esconde el reproductor para dejarle lugar al video
+        tarjeta.visibility = if (yt) View.GONE else View.VISIBLE
+        if (yt) cajaVideo.visibility = View.GONE
+        else if (!transmitiendo && actual?.esVideo == true && (player == null)) cajaVideo.visibility = View.VISIBLE
+
+        buscar.setText("")
+        filtro = ""
+        buscar.hint = when (p) {
+            YOUTUBE -> "Buscar en YouTube…"
+            VIDEOS -> "Buscar en tus videos…"
+            else -> "Buscar en tu música…"
+        }
+
+        if (yt) {
+            // Si sonaba algo en el celu, lo pausamos para que no se mezcle con YouTube
+            if (!transmitiendo) {
+                player?.let { if (it.isPlaying) it.pause() }
+                if (video.isPlaying) video.pause()
+                pintarPlay()
+            }
+            if (!youtubeCargado) {
+                web.loadUrl("https://m.youtube.com")
+                youtubeCargado = true
+            }
+            vacio.visibility = View.GONE
+        } else {
+            pausarYoutube()
+            refrescarLista()
         }
     }
 
-    private fun cargarBiblioteca() {
-        Thread {
-            val m = Biblioteca.cargar(this, false)
-            val v = Biblioteca.cargar(this, true)
-            runOnUiThread {
-                musica = m
-                videos = v
-                refrescarLista()
-            }
-        }.start()
-    }
-
     private fun refrescarLista() {
-        val base = if (verVideos) videos else musica
+        val base = if (pestana == VIDEOS) videos else musica
         mostrados = if (filtro.isEmpty()) base
         else base.filter { it.titulo.contains(filtro, true) || it.detalle.contains(filtro, true) }
 
         adaptador.clear()
         adaptador.addAll(mostrados)
 
-        pintarPestana(tabMusica, !verVideos)
-        pintarPestana(tabVideos, verVideos)
-
         vacio.visibility = if (mostrados.isEmpty()) View.VISIBLE else View.GONE
         vacio.text = when {
-            !tienePermisos() -> "La app necesita permiso para ver tu música y tus videos. Abrí Ajustes → Aplicaciones → Mi Reproductor → Permisos."
-            base.isEmpty() && verVideos -> "No encontré videos en el celu. Cuando descargues alguno, aparece acá."
-            base.isEmpty() -> "No encontré música en el celu. Cuando descargues MP3, aparecen acá."
+            base.isEmpty() && pestana == VIDEOS ->
+                "Tu lista de videos está vacía.\nTocá “+ Agregar” y elegí los videos que quieras."
+            base.isEmpty() ->
+                "Tu lista de música está vacía.\nTocá “+ Agregar” y elegí los temas que quieras."
             else -> "No hay resultados para “$filtro”."
         }
     }
@@ -274,6 +382,184 @@ class MainActivity : AppCompatActivity() {
     private fun pintarPestana(b: Button, activa: Boolean) {
         b.backgroundTintList = ColorStateList.valueOf(color(if (activa) R.color.texto else R.color.tarjeta))
         b.setTextColor(color(if (activa) R.color.fondo else R.color.texto))
+    }
+
+    private fun agregar(uris: List<Uri>, comoVideo: Boolean) {
+        aviso("Agregando ${uris.size}…")
+        Thread {
+            val nuevos = uris.mapNotNull { u ->
+                if (todos.any { it.uri == u }) null else Elegidos.desdeArchivo(this, u, comoVideo)
+            }
+            runOnUiThread {
+                todos.addAll(nuevos)
+                Elegidos.guardar(this, todos)
+                refrescarLista()
+                aviso(
+                    when (nuevos.size) {
+                        0 -> "Ya estaban en tu lista"
+                        1 -> "Agregué 1 a tu lista"
+                        else -> "Agregué ${nuevos.size} a tu lista"
+                    }
+                )
+            }
+        }.start()
+    }
+
+    private fun preguntarQuitar(m: Media) {
+        AlertDialog.Builder(this)
+            .setTitle(m.titulo)
+            .setMessage("¿Lo quito de tu lista? El archivo sigue guardado en el celu.")
+            .setPositiveButton("Quitar") { _, _ ->
+                todos.removeAll { it.clave == m.clave }
+                Elegidos.soltar(this, m)
+                Elegidos.guardar(this, todos)
+                refrescarLista()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    // ---------- YouTube adentro de la app ----------
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun prepararYoutube() {
+        web.setBackgroundColor(color(R.color.fondo))
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            loadWithOverviewMode = true
+            useWideViewPort = true
+        }
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                val u = req.url
+                val host = u.host.orEmpty()
+                val esYoutube = (u.scheme == "https" || u.scheme == "http") && (
+                    host.endsWith("youtube.com") || host.endsWith("youtu.be") ||
+                        host.endsWith("google.com") || host.endsWith("gstatic.com") ||
+                        host.endsWith("googlevideo.com") || host.endsWith("ytimg.com")
+                    )
+                // Todo lo que no sea YouTube (o links para abrir otras apps) queda bloqueado
+                return !esYoutube
+            }
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                if (vistaCompleta != null) { callback.onCustomViewHidden(); return }
+                vistaCompleta = view
+                avisoCompleta = callback
+                pantallaCompleta.addView(view, FrameLayout.LayoutParams(-1, -1))
+                pantallaCompleta.visibility = View.VISIBLE
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+
+            override fun onHideCustomView() = salirPantallaCompleta()
+        }
+    }
+
+    private fun salirPantallaCompleta() {
+        vistaCompleta?.let { pantallaCompleta.removeView(it) }
+        vistaCompleta = null
+        pantallaCompleta.visibility = View.GONE
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        avisoCompleta?.onCustomViewHidden()
+        avisoCompleta = null
+    }
+
+    private fun buscarEnYoutube(texto: String) {
+        val q = texto.trim()
+        if (q.isEmpty()) return
+        web.loadUrl("https://m.youtube.com/results?search_query=" + URLEncoder.encode(q, "UTF-8"))
+        youtubeCargado = true
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(buscar.windowToken, 0)
+        buscar.clearFocus()
+    }
+
+    private fun pausarYoutube() {
+        if (!youtubeCargado) return
+        web.evaluateJavascript(
+            "document.querySelectorAll('video').forEach(function(v){v.pause()})", null
+        )
+    }
+
+    // ---------- Fondos de pantalla para la tele ----------
+
+    private fun cargarFondos() {
+        val p = getPreferences(MODE_PRIVATE)
+        fondoModo = p.getString("fondoModo", "app") ?: "app"
+        misFondos = mutableListOf()
+        try {
+            val arr = JSONArray(p.getString("misFondos", "[]"))
+            for (i in 0 until arr.length()) misFondos.add(Uri.parse(arr.getString(i)))
+        } catch (_: Exception) {
+        }
+        if (fondoModo == "mios" && misFondos.isEmpty()) fondoModo = "app"
+    }
+
+    private fun guardarFondos() {
+        val arr = JSONArray()
+        misFondos.forEach { arr.put(it.toString()) }
+        getPreferences(MODE_PRIVATE).edit()
+            .putString("fondoModo", fondoModo)
+            .putString("misFondos", arr.toString())
+            .apply()
+    }
+
+    private fun menuFondos() {
+        val opciones = arrayOf(
+            "Fondos de Mi Reproductor" + if (fondoModo == "app") "  ✓" else "",
+            "Mis fotos" + if (fondoModo == "mios") "  ✓ (${misFondos.size})" else "",
+            "Agregar fotos de fondo…",
+            "Borrar mis fotos de fondo",
+            "Sin fondo" + if (fondoModo == "ninguno") "  ✓" else "",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Fondo en la tele mientras suena la música")
+            .setItems(opciones) { _, i ->
+                when (i) {
+                    0 -> { fondoModo = "app"; guardarFondos(); aviso("Fondos de Mi Reproductor: cambian con cada tema") }
+                    1 -> if (misFondos.isEmpty()) {
+                        aviso("Primero agregá fotos de fondo")
+                    } else {
+                        fondoModo = "mios"; guardarFondos(); aviso("Usando tus fotos de fondo")
+                    }
+                    2 -> try { elegirFondos.launch(arrayOf("image/*")) } catch (_: Exception) { aviso("No se pudo abrir la galería") }
+                    3 -> {
+                        misFondos.forEach {
+                            try { contentResolver.releasePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+                        }
+                        misFondos.clear()
+                        if (fondoModo == "mios") fondoModo = "app"
+                        guardarFondos()
+                        aviso("Borré tus fotos de fondo de la app")
+                    }
+                    4 -> { fondoModo = "ninguno"; guardarFondos(); aviso("Sin fondo en la tele") }
+                }
+            }
+            .show()
+    }
+
+    private fun cantidadFondos(): Int = when (fondoModo) {
+        "mios" -> misFondos.size
+        "app" -> Fondos.cantidad
+        else -> 0
+    }
+
+    /** Lo que el servidor le entrega a la tele cuando pide el fondo número n. */
+    private fun datosFondo(n: Int): Pair<ByteArray, String>? {
+        return try {
+            if (fondoModo == "mios" && misFondos.isNotEmpty()) {
+                val u = misFondos[n % misFondos.size]
+                val bytes = contentResolver.openInputStream(u)?.use { it.readBytes() } ?: return null
+                bytes to (contentResolver.getType(u) ?: "image/jpeg")
+            } else {
+                Fondos.png(n) to "image/png"
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // ---------- Reproducción ----------
@@ -284,6 +570,7 @@ class MainActivity : AppCompatActivity() {
         tTot.text = tiempo(m.duracion)
         barra.max = m.duracion.toInt().coerceAtLeast(1)
         barra.progress = 0
+        pausarYoutube()
         if (transmitiendo) transmitir(m, desde) else local(m)
         adaptador.notifyDataSetChanged()
     }
@@ -293,6 +580,7 @@ class MainActivity : AppCompatActivity() {
         estado.text = "Sonando en el celu"
         if (m.esVideo) {
             cajaVideo.visibility = View.VISIBLE
+            video.keepScreenOn = true
             video.setVideoURI(m.uri)
             video.setOnPreparedListener { video.start(); pintarPlay() }
             video.setOnCompletionListener { siguiente(true) }
@@ -308,7 +596,7 @@ class MainActivity : AppCompatActivity() {
                     prepareAsync()
                 }
             } catch (e: Exception) {
-                aviso("No se pudo abrir este tema")
+                aviso("No se pudo abrir este tema. ¿Lo borraste o lo moviste?")
             }
         }
     }
@@ -330,17 +618,29 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val srv = App.servidor(this)
-        val url = "http://$ip:${Servidor.PUERTO}/${srv.secreto}/${m.clave}"
+        val base = "http://$ip:${Servidor.PUERTO}/${srv.secreto}/"
+        val url = base + m.clave
         esperado = url
         quieroPausa = false
-        calmaHasta = SystemClock.uptimeMillis() + 4000
         ultimaPos = desde
+        calmaHasta = SystemClock.uptimeMillis() + 4000
 
         val datos = MediaMetadata(
             if (m.esVideo) MediaMetadata.MEDIA_TYPE_MOVIE else MediaMetadata.MEDIA_TYPE_MUSIC_TRACK
         ).apply {
             putString(MediaMetadata.KEY_TITLE, m.titulo)
-            if (!m.esVideo && m.detalle.isNotEmpty()) putString(MediaMetadata.KEY_ARTIST, m.detalle)
+            if (!m.esVideo) {
+                if (m.detalle.isNotEmpty()) putString(MediaMetadata.KEY_ARTIST, m.detalle)
+                putString(MediaMetadata.KEY_ALBUM_TITLE, "App by Matías")
+                // Fondo de pantalla: uno distinto con cada tema
+                val n = cantidadFondos()
+                if (n > 0) {
+                    val img = Uri.parse(base + "f" + (fondoSig % n))
+                    fondoSig++
+                    addImage(WebImage(img, 1280, 720))
+                    addImage(WebImage(img, 1280, 720))
+                }
+            }
         }
         val info = MediaInfo.Builder(url)
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
@@ -435,7 +735,6 @@ class MainActivity : AppCompatActivity() {
                     tAct.text = tiempo(p.toLong())
                 }
             }
-            revisarProtector()
             handler.postDelayed(this, 500)
         }
     }
@@ -479,17 +778,14 @@ class MainActivity : AppCompatActivity() {
         if (SystemClock.uptimeMillis() < calmaHasta) return
         val id = r.mediaInfo?.contentId
         when {
-            // Pausaron desde otro celu, la app Google Home o el control del deco
             r.playerState == MediaStatus.PLAYER_STATE_PAUSED && !quieroPausa && id == nuestro -> {
                 r.play()
             }
-            // Pusieron otra cosa en la tele
             id != null && id != nuestro && r.playerState != MediaStatus.PLAYER_STATE_IDLE -> {
                 calmaHasta = SystemClock.uptimeMillis() + 4000
                 aviso("Alguien quiso cambiar lo que suena. Vuelvo a tu tema.")
                 handler.postDelayed({ if (bloqueo && actual == m) transmitir(m, ultimaPos) }, 800)
             }
-            // Cortaron la reproducción (Stop)
             r.playerState == MediaStatus.PLAYER_STATE_IDLE &&
                 (r.idleReason == MediaStatus.IDLE_REASON_CANCELED ||
                     r.idleReason == MediaStatus.IDLE_REASON_INTERRUPTED) &&
@@ -510,43 +806,6 @@ class MainActivity : AppCompatActivity() {
         btnBloqueo.backgroundTintList = ColorStateList.valueOf(
             color(if (bloqueo) R.color.amarillo else R.color.tarjeta)
         )
-    }
-
-    // ---------- Protector de pantalla ----------
-
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        ultimoToque = SystemClock.uptimeMillis()
-        return super.dispatchTouchEvent(ev)
-    }
-
-    private fun abrirProtector() {
-        protector.visibility = View.VISIBLE
-        rebotarGrande.activo = true
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
-
-    private fun cerrarProtector() {
-        protector.visibility = View.GONE
-        rebotarGrande.activo = false
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        ultimoToque = SystemClock.uptimeMillis()
-    }
-
-    /** Se llama dos veces por segundo: decide cuándo mostrar el logo que rebota. */
-    private fun revisarProtector() {
-        val m = actual
-        // Video en la tele: después de 5 segundos sin tocar el celu, aparece el protector
-        val videoEnTele = transmitiendo && m?.esVideo == true && remoto?.isPlaying == true
-        if (videoEnTele && protector.visibility != View.VISIBLE &&
-            SystemClock.uptimeMillis() - ultimoToque > 5000
-        ) abrirProtector()
-        if (!videoEnTele && protector.visibility == View.VISIBLE) cerrarProtector()
-
-        // Video en el celu: el logo rebota encima del video, más chico
-        val videoEnCelu = !transmitiendo && cajaVideo.visibility == View.VISIBLE &&
-            try { video.isPlaying } catch (_: Exception) { false }
-        rebotarChico.visibility = if (videoEnCelu) View.VISIBLE else View.GONE
-        if (rebotarChico.activo != videoEnCelu) rebotarChico.activo = videoEnCelu
     }
 
     private fun enganchar(s: CastSession) {
@@ -582,9 +841,8 @@ class MainActivity : AppCompatActivity() {
 
         override fun onSessionEnded(session: CastSession, error: Int) {
             soltarRemoto()
-            stopService(Intent(this@MainActivity, KeepAliveService::class.java))
             esperado = null
-            cerrarProtector()
+            stopService(Intent(this@MainActivity, KeepAliveService::class.java))
             estado.text = "Desconectado de la tele"
             pintarPlay()
         }
@@ -605,4 +863,10 @@ class MainActivity : AppCompatActivity() {
     private fun color(id: Int): Int = ContextCompat.getColor(this, id)
 
     private fun aviso(texto: String) = Toast.makeText(this, texto, Toast.LENGTH_LONG).show()
+
+    companion object {
+        const val MUSICA = 0
+        const val VIDEOS = 1
+        const val YOUTUBE = 2
+    }
 }
