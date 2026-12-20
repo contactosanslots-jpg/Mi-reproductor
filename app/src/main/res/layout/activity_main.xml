@@ -19,6 +19,13 @@
         android:paddingTop="12dp"
         android:paddingEnd="8dp">
 
+        <ImageView
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginEnd="10dp"
+            android:contentDescription="Logo Encargado Digital"
+            android:src="@drawable/logo_ed" />
+
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"

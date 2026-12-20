@@ -1,6 +1,10 @@
 package com.mireproductor.app
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -32,15 +36,15 @@ object Fondos {
     private val cache = HashMap<Int, ByteArray>()
 
     @Synchronized
-    fun png(i: Int): ByteArray {
+    fun png(ctx: Context, i: Int): ByteArray {
         val n = ((i % cantidad) + cantidad) % cantidad
         cache[n]?.let { return it }
-        val bytes = dibujar(n)
+        val bytes = dibujar(ctx, n)
         cache[n] = bytes
         return bytes
     }
 
-    private fun dibujar(n: Int): ByteArray {
+    private fun dibujar(ctx: Context, n: Int): ByteArray {
         val w = 1280
         val h = 720
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -82,21 +86,21 @@ object Fondos {
         }
         p.style = Paint.Style.FILL
 
-        // Disco de vinilo
-        val cx = w * 0.83f
-        val cy = h * 0.3f
-        p.color = Color.argb(200, 10, 10, 15)
-        c.drawCircle(cx, cy, 120f, p)
-        p.style = Paint.Style.STROKE
-        p.strokeWidth = 2f
-        p.color = Color.argb(90, 255, 255, 255)
-        c.drawCircle(cx, cy, 95f, p)
-        c.drawCircle(cx, cy, 75f, p)
-        p.style = Paint.Style.FILL
-        p.color = brillo
-        c.drawCircle(cx, cy, 45f, p)
-        p.color = arriba
-        c.drawCircle(cx, cy, 8f, p)
+        // Logo del canal Encargado Digital, con esquinas redondeadas
+        val logo = BitmapFactory.decodeResource(ctx.resources, R.drawable.logo_ed)
+        if (logo != null) {
+            val lado = 300f
+            val destino = RectF(w - lado - 90f, 90f, w - 90f, 90f + lado)
+            // Sombra suave detrás del logo
+            p.color = Color.argb(90, 0, 0, 0)
+            c.drawRoundRect(RectF(destino.left + 10f, destino.top + 14f, destino.right + 10f, destino.bottom + 14f), 48f, 48f, p)
+            c.save()
+            val borde = Path().apply { addRoundRect(destino, 48f, 48f, Path.Direction.CW) }
+            c.clipPath(borde)
+            c.drawBitmap(logo, null, destino, Paint(Paint.FILTER_BITMAP_FLAG))
+            c.restore()
+            logo.recycle()
+        }
 
         // Firma
         p.color = Color.argb(220, 255, 255, 255)

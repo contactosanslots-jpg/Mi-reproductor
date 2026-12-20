@@ -15,8 +15,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_app"
-        android:roundIcon="@drawable/ic_app"
+        android:icon="@drawable/logo_ed"
+        android:roundIcon="@drawable/logo_ed"
         android:label="Mi Reproductor"
         android:theme="@style/Tema">
 

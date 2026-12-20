@@ -629,7 +629,7 @@ class MainActivity : AppCompatActivity() {
                 val bytes = contentResolver.openInputStream(u)?.use { it.readBytes() } ?: return null
                 bytes to (contentResolver.getType(u) ?: "image/jpeg")
             } else {
-                Fondos.png(n) to "image/png"
+                Fondos.png(this, n) to "image/png"
             }
         } catch (_: Exception) {
             null
