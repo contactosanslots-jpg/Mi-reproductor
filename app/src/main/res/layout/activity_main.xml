@@ -249,7 +249,7 @@
             android:layout_weight="1"
             android:text="Música"
             android:textAllCaps="false"
-            android:textSize="15sp" />
+            android:textSize="14sp" />
 
         <Button
             android:id="@+id/tabVideos"
@@ -259,17 +259,27 @@
             android:layout_weight="1"
             android:text="Videos"
             android:textAllCaps="false"
-            android:textSize="15sp" />
+            android:textSize="14sp" />
 
         <Button
             android:id="@+id/tabRadios"
             android:layout_width="0dp"
             android:layout_height="52dp"
-            android:layout_marginStart="4dp"
+            android:layout_marginHorizontal="4dp"
             android:layout_weight="1"
             android:text="Radios"
             android:textAllCaps="false"
-            android:textSize="15sp" />
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/tabFavoritos"
+            android:layout_width="0dp"
+            android:layout_height="52dp"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:text="★ Fav"
+            android:textAllCaps="false"
+            android:textSize="14sp" />
     </LinearLayout>
 
     <!-- Buscador + Agregar -->
@@ -305,7 +315,7 @@
             android:text="+ Agregar"
             android:textAllCaps="false"
             android:textColor="#FFFFFF"
-            android:textSize="15sp" />
+            android:textSize="14sp" />
     </LinearLayout>
 
     <TextView

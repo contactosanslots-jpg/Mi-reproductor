@@ -64,6 +64,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabMusica: Button
     private lateinit var tabVideos: Button
     private lateinit var tabRadios: Button
+    private lateinit var tabFavoritos: Button
     private lateinit var buscar: EditText
     private lateinit var btnAgregar: Button
     private lateinit var vacio: TextView
@@ -159,6 +160,7 @@ class MainActivity : AppCompatActivity() {
         tabMusica = findViewById(R.id.tabMusica)
         tabVideos = findViewById(R.id.tabVideos)
         tabRadios = findViewById(R.id.tabRadios)
+        tabFavoritos = findViewById(R.id.tabFavoritos)
         buscar = findViewById(R.id.buscar)
         btnAgregar = findViewById(R.id.btnAgregar)
         vacio = findViewById(R.id.vacio)
@@ -227,7 +229,14 @@ class MainActivity : AppCompatActivity() {
                 val m = getItem(position) ?: return v
                 val esActual = actual?.let { it.clave == m.clave } == true
                 v.findViewById<TextView>(R.id.nombre).apply {
-                    text = if (m.esRadio && favoritas.any { it.clave == m.clave }) "★ " + m.titulo else m.titulo
+                    val icono = when {
+                        pestana != FAVORITOS -> ""
+                        m.esRadio -> "📻 "
+                        m.esVideo -> "🎬 "
+                        else -> "🎵 "
+                    }
+                    val estrella = if (pestana != FAVORITOS && esFavorita(m)) "★ " else ""
+                    text = estrella + icono + m.titulo
                     setTextColor(color(if (esActual) R.color.coral else R.color.texto))
                 }
                 v.findViewById<TextView>(R.id.detalle).text = m.detalle
@@ -241,7 +250,7 @@ class MainActivity : AppCompatActivity() {
             reproducir()
         }
         lista.setOnItemLongClickListener { _, _, i, _ ->
-            mostrados.getOrNull(i)?.let { if (it.esRadio) alternarFavorita(it) else preguntarQuitar(it) }
+            mostrados.getOrNull(i)?.let { menuItem(it) }
             true
         }
 
@@ -252,6 +261,7 @@ class MainActivity : AppCompatActivity() {
         tabMusica.setOnClickListener { cambiarPestana(MUSICA) }
         tabVideos.setOnClickListener { cambiarPestana(VIDEOS) }
         tabRadios.setOnClickListener { cambiarPestana(RADIOS) }
+        tabFavoritos.setOnClickListener { cambiarPestana(FAVORITOS) }
         btnAgregar.setOnClickListener {
             agregandoVideos = pestana == VIDEOS
             try {
@@ -323,12 +333,14 @@ class MainActivity : AppCompatActivity() {
         pintarPestana(tabMusica, p == MUSICA)
         pintarPestana(tabVideos, p == VIDEOS)
         pintarPestana(tabRadios, p == RADIOS)
+        pintarPestana(tabFavoritos, p == FAVORITOS)
 
-        btnAgregar.visibility = if (p == RADIOS) View.GONE else View.VISIBLE
+        btnAgregar.visibility = if (p == RADIOS || p == FAVORITOS) View.GONE else View.VISIBLE
         buscar.setText("")
         filtro = ""
         buscar.hint = when (p) {
             RADIOS -> "Buscar radio o género (cumbia, rock…)"
+            FAVORITOS -> "Buscar en tus favoritos…"
             VIDEOS -> "Buscar en tus videos…"
             else -> "Buscar en tu música…"
         }
@@ -339,7 +351,8 @@ class MainActivity : AppCompatActivity() {
     private fun refrescarLista() {
         if (pestana == RADIOS) {
             // Primero tus favoritas, después lo que encontró la búsqueda
-            mostrados = favoritas + resultadosRadio.filter { r -> favoritas.none { it.clave == r.clave } }
+            val favRadios = favoritas.filter { it.esRadio }
+            mostrados = favRadios + resultadosRadio.filter { r -> favRadios.none { it.clave == r.clave } }
             adaptador.clear()
             adaptador.addAll(mostrados)
             vacio.visibility = if (mostrados.isEmpty()) View.VISIBLE else View.GONE
@@ -347,7 +360,11 @@ class MainActivity : AppCompatActivity() {
             else "Buscando radios…"
             return
         }
-        val base = if (pestana == VIDEOS) videos else musica
+        val base = when (pestana) {
+            VIDEOS -> videos
+            FAVORITOS -> favoritas
+            else -> musica
+        }
         mostrados = if (filtro.isEmpty()) base
         else base.filter { it.titulo.contains(filtro, true) || it.detalle.contains(filtro, true) }
 
@@ -356,6 +373,8 @@ class MainActivity : AppCompatActivity() {
 
         vacio.visibility = if (mostrados.isEmpty()) View.VISIBLE else View.GONE
         vacio.text = when {
+            base.isEmpty() && pestana == FAVORITOS ->
+                "Todavía no tenés favoritos.\nEn Música, Videos o Radios mantené apretado lo que más escuchás y elegí “Agregar a favoritos”."
             base.isEmpty() && pestana == VIDEOS ->
                 "Tu lista de videos está vacía.\nTocá “+ Agregar” y elegí los videos que quieras."
             base.isEmpty() ->
@@ -396,6 +415,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage("¿Lo quito de tu lista? El archivo sigue guardado en el celu.")
             .setPositiveButton("Quitar") { _, _ ->
                 todos.removeAll { it.clave == m.clave }
+                if (favoritas.removeAll { it.clave == m.clave }) Radios.guardarFavoritas(this, favoritas)
                 Elegidos.soltar(this, m)
                 Elegidos.guardar(this, todos)
                 refrescarLista()
@@ -424,12 +444,26 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun esFavorita(m: Media) = favoritas.any { it.clave == m.clave }
+
     private fun alternarFavorita(m: Media) {
-        val ya = favoritas.any { it.clave == m.clave }
+        val ya = esFavorita(m)
         if (ya) favoritas.removeAll { it.clave == m.clave } else favoritas.add(0, m)
         Radios.guardarFavoritas(this, favoritas)
         refrescarLista()
-        aviso(if (ya) "Quitada de tus favoritas" else "★ Guardada en tus favoritas")
+        aviso(if (ya) "Quitado de tus favoritos" else "★ Agregado a tus favoritos")
+    }
+
+    /** Menú al mantener apretado un tema, video o radio. */
+    private fun menuItem(m: Media) {
+        val opciones = mutableListOf(if (esFavorita(m)) "Quitar de favoritos" else "★ Agregar a favoritos")
+        if (!m.esRadio && pestana != FAVORITOS) opciones += "Quitar de la lista"
+        AlertDialog.Builder(this)
+            .setTitle(m.titulo)
+            .setItems(opciones.toTypedArray()) { _, i ->
+                if (i == 0) alternarFavorita(m) else preguntarQuitar(m)
+            }
+            .show()
     }
 
     // ---------- Fondos de pantalla para la tele ----------
@@ -866,5 +900,6 @@ class MainActivity : AppCompatActivity() {
         const val MUSICA = 0
         const val VIDEOS = 1
         const val RADIOS = 2
+        const val FAVORITOS = 3
     }
 }
