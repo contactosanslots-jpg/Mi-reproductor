@@ -16,8 +16,19 @@ class Servidor(private val ctx: Context) : NanoHTTPD(PUERTO) {
     @Volatile
     var buscar: (String) -> Media? = { null }
 
+    /**
+     * Código secreto que cambia cada vez que se abre la app.
+     * Solo el deco que recibe el link de esta app lo conoce: si otro celu o compu
+     * del Wi-Fi intenta entrar, no puede ver ni descargar tus archivos.
+     */
+    val secreto: String = java.util.UUID.randomUUID().toString().replace("-", "")
+
     override fun serve(session: IHTTPSession): Response {
-        val clave = session.uri.trim('/').substringBefore('.')
+        val partes = session.uri.trim('/').split('/')
+        if (partes.size != 2 || partes[0] != secreto) {
+            return texto(Response.Status.FORBIDDEN, "Acceso no permitido")
+        }
+        val clave = partes[1].substringBefore('.')
         val m = buscar(clave) ?: return texto(Response.Status.NOT_FOUND, "No encontrado")
 
         val tam = m.tam

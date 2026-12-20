@@ -9,6 +9,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.WindowManager
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
@@ -54,6 +57,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vacio: TextView
     private lateinit var lista: ListView
     private lateinit var adaptador: ArrayAdapter<Media>
+    private lateinit var btnBloqueo: Button
+    private lateinit var protector: FrameLayout
+    private lateinit var rebotarGrande: RebotarView
+    private lateinit var rebotarChico: RebotarView
 
     // Datos
     private var musica: List<Media> = emptyList()
@@ -70,6 +77,14 @@ class MainActivity : AppCompatActivity() {
     private var sesion: CastSession? = null
     private var terminado: String? = null
     private var arrastrando = false
+
+    // Modo bloqueo: si alguien pausa o corta desde otro lado, la app vuelve a darle play
+    private var bloqueo = true
+    private var quieroPausa = false
+    private var esperado: String? = null
+    private var ultimaPos = 0L
+    private var calmaHasta = 0L // unos segundos sin "defender" después de un cambio nuestro
+    private var ultimoToque = SystemClock.uptimeMillis()
     private val handler = Handler(Looper.getMainLooper())
 
     private val actual: Media? get() = cola.getOrNull(pos)
@@ -100,6 +115,27 @@ class MainActivity : AppCompatActivity() {
         buscar = findViewById(R.id.buscar)
         vacio = findViewById(R.id.vacio)
         lista = findViewById(R.id.lista)
+        btnBloqueo = findViewById(R.id.btnBloqueo)
+        protector = findViewById(R.id.protector)
+        rebotarGrande = findViewById(R.id.rebotarGrande)
+        rebotarChico = findViewById(R.id.rebotarChico)
+
+        rebotarChico.escala = 0.55f
+        rebotarChico.opacidad = 190
+        video.keepScreenOn = true
+        protector.setOnClickListener { cerrarProtector() }
+
+        bloqueo = getPreferences(MODE_PRIVATE).getBoolean("bloqueo", true)
+        pintarBloqueo()
+        btnBloqueo.setOnClickListener {
+            bloqueo = !bloqueo
+            getPreferences(MODE_PRIVATE).edit().putBoolean("bloqueo", bloqueo).apply()
+            pintarBloqueo()
+            aviso(
+                if (bloqueo) "Bloqueo activado: solo esta app controla la tele"
+                else "Bloqueo desactivado"
+            )
+        }
 
         // Google Cast (el botón de transmitir al deco Flow)
         try {
@@ -293,8 +329,12 @@ class MainActivity : AppCompatActivity() {
             aviso("Conectate al Wi-Fi de tu casa para transmitir")
             return
         }
-        App.servidor(this)
-        val url = "http://$ip:${Servidor.PUERTO}/${m.clave}"
+        val srv = App.servidor(this)
+        val url = "http://$ip:${Servidor.PUERTO}/${srv.secreto}/${m.clave}"
+        esperado = url
+        quieroPausa = false
+        calmaHasta = SystemClock.uptimeMillis() + 4000
+        ultimaPos = desde
 
         val datos = MediaMetadata(
             if (m.esVideo) MediaMetadata.MEDIA_TYPE_MOVIE else MediaMetadata.MEDIA_TYPE_MUSIC_TRACK
@@ -326,7 +366,10 @@ class MainActivity : AppCompatActivity() {
                 if (mostrados.isEmpty()) return
                 cola = mostrados.toList(); pos = 0; reproducir()
             }
-            r != null -> if (r.mediaInfo == null) reproducir() else r.togglePlayback()
+            r != null -> if (r.mediaInfo == null) reproducir() else {
+                quieroPausa = r.isPlaying
+                r.togglePlayback()
+            }
             player != null -> player?.let { if (it.isPlaying) it.pause() else it.start() }
             cajaVideo.visibility == View.VISIBLE -> if (video.isPlaying) video.pause() else video.start()
             else -> reproducir()
@@ -392,6 +435,7 @@ class MainActivity : AppCompatActivity() {
                     tAct.text = tiempo(p.toLong())
                 }
             }
+            revisarProtector()
             handler.postDelayed(this, 500)
         }
     }
@@ -399,6 +443,7 @@ class MainActivity : AppCompatActivity() {
     // ---------- Transmisión al deco ----------
 
     private val oyenteProgreso = RemoteMediaClient.ProgressListener { p, d ->
+        if (p > 0) ultimaPos = p
         if (!arrastrando) {
             if (d > 0) {
                 barra.max = d.toInt()
@@ -421,8 +466,87 @@ class MainActivity : AppCompatActivity() {
             ) {
                 terminado = id
                 siguiente(true)
+                return
+            }
+            if (bloqueo) defender(r)
+        }
+    }
+
+    /** Si alguien pausó, cortó o puso otra cosa desde otro lado, vuelve a lo nuestro. */
+    private fun defender(r: RemoteMediaClient) {
+        val nuestro = esperado ?: return
+        val m = actual ?: return
+        if (SystemClock.uptimeMillis() < calmaHasta) return
+        val id = r.mediaInfo?.contentId
+        when {
+            // Pausaron desde otro celu, la app Google Home o el control del deco
+            r.playerState == MediaStatus.PLAYER_STATE_PAUSED && !quieroPausa && id == nuestro -> {
+                r.play()
+            }
+            // Pusieron otra cosa en la tele
+            id != null && id != nuestro && r.playerState != MediaStatus.PLAYER_STATE_IDLE -> {
+                calmaHasta = SystemClock.uptimeMillis() + 4000
+                aviso("Alguien quiso cambiar lo que suena. Vuelvo a tu tema.")
+                handler.postDelayed({ if (bloqueo && actual == m) transmitir(m, ultimaPos) }, 800)
+            }
+            // Cortaron la reproducción (Stop)
+            r.playerState == MediaStatus.PLAYER_STATE_IDLE &&
+                (r.idleReason == MediaStatus.IDLE_REASON_CANCELED ||
+                    r.idleReason == MediaStatus.IDLE_REASON_INTERRUPTED) &&
+                (id == null || id == nuestro) -> {
+                calmaHasta = SystemClock.uptimeMillis() + 4000
+                handler.postDelayed({
+                    val rr = remoto ?: return@postDelayed
+                    if (bloqueo && actual == m && rr.playerState == MediaStatus.PLAYER_STATE_IDLE) {
+                        transmitir(m, ultimaPos)
+                    }
+                }, 1500)
             }
         }
+    }
+
+    private fun pintarBloqueo() {
+        btnBloqueo.text = if (bloqueo) "🔒" else "🔓"
+        btnBloqueo.backgroundTintList = ColorStateList.valueOf(
+            color(if (bloqueo) R.color.amarillo else R.color.tarjeta)
+        )
+    }
+
+    // ---------- Protector de pantalla ----------
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        ultimoToque = SystemClock.uptimeMillis()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun abrirProtector() {
+        protector.visibility = View.VISIBLE
+        rebotarGrande.activo = true
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun cerrarProtector() {
+        protector.visibility = View.GONE
+        rebotarGrande.activo = false
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        ultimoToque = SystemClock.uptimeMillis()
+    }
+
+    /** Se llama dos veces por segundo: decide cuándo mostrar el logo que rebota. */
+    private fun revisarProtector() {
+        val m = actual
+        // Video en la tele: después de 5 segundos sin tocar el celu, aparece el protector
+        val videoEnTele = transmitiendo && m?.esVideo == true && remoto?.isPlaying == true
+        if (videoEnTele && protector.visibility != View.VISIBLE &&
+            SystemClock.uptimeMillis() - ultimoToque > 5000
+        ) abrirProtector()
+        if (!videoEnTele && protector.visibility == View.VISIBLE) cerrarProtector()
+
+        // Video en el celu: el logo rebota encima del video, más chico
+        val videoEnCelu = !transmitiendo && cajaVideo.visibility == View.VISIBLE &&
+            try { video.isPlaying } catch (_: Exception) { false }
+        rebotarChico.visibility = if (videoEnCelu) View.VISIBLE else View.GONE
+        if (rebotarChico.activo != videoEnCelu) rebotarChico.activo = videoEnCelu
     }
 
     private fun enganchar(s: CastSession) {
@@ -459,6 +583,8 @@ class MainActivity : AppCompatActivity() {
         override fun onSessionEnded(session: CastSession, error: Int) {
             soltarRemoto()
             stopService(Intent(this@MainActivity, KeepAliveService::class.java))
+            esperado = null
+            cerrarProtector()
             estado.text = "Desconectado de la tele"
             pintarPlay()
         }
