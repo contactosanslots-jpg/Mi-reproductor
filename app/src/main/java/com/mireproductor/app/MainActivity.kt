@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -77,6 +78,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private lateinit var pantallaCompleta: FrameLayout
     private lateinit var adaptador: ArrayAdapter<Media>
+    private lateinit var volumen: SeekBar
+    private lateinit var txtVolumen: TextView
+    private lateinit var audio: AudioManager
 
     // ---------- Datos ----------
     private var todos: MutableList<Media> = mutableListOf()
@@ -103,6 +107,10 @@ class MainActivity : AppCompatActivity() {
     private var esperado: String? = null
     private var ultimaPos = 0L
     private var calmaHasta = 0L
+
+    // Volumen
+    private var moviendoVolumen = false
+    private var volumenTele = -1.0 // el último volumen que elegiste para la tele (0 a 1)
 
     // Fondos de pantalla para la tele
     private var fondoModo = "app" // "app", "mios" o "ninguno"
@@ -166,6 +174,22 @@ class MainActivity : AppCompatActivity() {
         lista = findViewById(R.id.lista)
         web = findViewById(R.id.web)
         pantallaCompleta = findViewById(R.id.pantallaCompleta)
+        volumen = findViewById(R.id.volumen)
+        txtVolumen = findViewById(R.id.txtVolumen)
+        audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        volumeControlStream = AudioManager.STREAM_MUSIC
+
+        volumen.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, p: Int, delUsuario: Boolean) {
+                txtVolumen.text = "$p%"
+                if (delUsuario) ponerVolumen(p)
+            }
+            override fun onStartTrackingTouch(s: SeekBar) { moviendoVolumen = true }
+            override fun onStopTrackingTouch(s: SeekBar) {
+                moviendoVolumen = false
+                ponerVolumen(s.progress)
+            }
+        })
 
         // Google Cast (el botón de transmitir al deco Flow)
         try {
@@ -735,6 +759,7 @@ class MainActivity : AppCompatActivity() {
                     tAct.text = tiempo(p.toLong())
                 }
             }
+            leerVolumen()
             handler.postDelayed(this, 500)
         }
     }
@@ -801,6 +826,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------- Volumen ----------
+
+    /** p va de 0 a 100. Si transmitís, cambia el volumen de la tele; si no, el del celu. */
+    private fun ponerVolumen(p: Int) {
+        val s = sesion?.takeIf { it.isConnected }
+        if (s != null) {
+            volumenTele = p / 100.0
+            try { s.volume = volumenTele } catch (_: Exception) {}
+        } else {
+            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(p * max / 100f), 0)
+        }
+    }
+
+    /** Mueve la barra si el volumen cambió por otro lado. Con el bloqueo, la tele vuelve a tu volumen. */
+    private fun leerVolumen() {
+        if (moviendoVolumen) return
+        val s = sesion?.takeIf { it.isConnected }
+        val p = if (s != null) {
+            val v = try { s.volume } catch (_: Exception) { 0.0 }
+            if (bloqueo && volumenTele >= 0 && Math.abs(v - volumenTele) > 0.02) {
+                try { s.volume = volumenTele } catch (_: Exception) {}
+                (volumenTele * 100).toInt()
+            } else (v * 100).toInt()
+        } else {
+            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max
+        }
+        if (volumen.progress != p) volumen.progress = p
+        txtVolumen.text = "$p%"
+    }
+
+    /** Los botones de volumen del celu manejan la tele mientras transmitís. */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val s = sesion?.takeIf { it.isConnected }
+        if (s != null && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            val actualVol = try { s.volume } catch (_: Exception) { 0.5 }
+            val paso = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 0.05 else -0.05
+            volumenTele = (actualVol + paso).coerceIn(0.0, 1.0)
+            try { s.volume = volumenTele } catch (_: Exception) {}
+            val p = (volumenTele * 100).toInt()
+            volumen.progress = p
+            txtVolumen.text = "$p%"
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     private fun pintarBloqueo() {
         btnBloqueo.text = if (bloqueo) "🔒" else "🔓"
         btnBloqueo.backgroundTintList = ColorStateList.valueOf(
@@ -813,6 +886,7 @@ class MainActivity : AppCompatActivity() {
         sesion = s
         s.remoteMediaClient?.registerCallback(oyenteRemoto)
         s.remoteMediaClient?.addProgressListener(oyenteProgreso, 1000)
+        volumenTele = try { s.volume } catch (_: Exception) { -1.0 }
         estado.text = "Conectado a " + (s.castDevice?.friendlyName ?: "la tele")
         pintarPlay()
     }
@@ -842,6 +916,7 @@ class MainActivity : AppCompatActivity() {
         override fun onSessionEnded(session: CastSession, error: Int) {
             soltarRemoto()
             esperado = null
+            volumenTele = -1.0
             stopService(Intent(this@MainActivity, KeepAliveService::class.java))
             estado.text = "Desconectado de la tele"
             pintarPlay()
