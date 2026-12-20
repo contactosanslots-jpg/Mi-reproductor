@@ -262,12 +262,12 @@
             android:textSize="15sp" />
 
         <Button
-            android:id="@+id/tabYoutube"
+            android:id="@+id/tabRadios"
             android:layout_width="0dp"
             android:layout_height="52dp"
             android:layout_marginStart="4dp"
             android:layout_weight="1"
-            android:text="YouTube"
+            android:text="Radios"
             android:textAllCaps="false"
             android:textSize="15sp" />
     </LinearLayout>
@@ -325,37 +325,6 @@
         android:layout_weight="1"
         android:divider="@color/tarjeta"
         android:dividerHeight="1dp" />
-
-    <!-- Botón para mandar el video de YouTube a la tele -->
-    <Button
-        android:id="@+id/btnYtTele"
-        android:layout_width="match_parent"
-        android:layout_height="52dp"
-        android:layout_marginHorizontal="16dp"
-        android:layout_marginTop="6dp"
-        android:backgroundTint="@color/coral"
-        android:text="📺  Mandar este video a la tele"
-        android:textAllCaps="false"
-        android:textColor="#FFFFFF"
-        android:textSize="16sp"
-        android:textStyle="bold"
-        android:visibility="gone" />
-
-    <!-- YouTube adentro de la app -->
-    <WebView
-        android:id="@+id/web"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_marginTop="6dp"
-        android:layout_weight="1"
-        android:visibility="gone" />
 </LinearLayout>
 
-<!-- Video de YouTube a pantalla completa -->
-<FrameLayout
-    android:id="@+id/pantallaCompleta"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="#000000"
-    android:visibility="gone" />
 </FrameLayout>

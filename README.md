@@ -12,6 +12,6 @@ El celu y el Flow tienen que estar en el mismo Wi-Fi. Mientras transmite, la app
 
 - **App by Matías**: la firma aparece arriba de todo.
 - **Tus listas**: en Música y Videos aparece solo lo que agregás con "+ Agregar". Mantené apretado un tema para quitarlo de la lista (el archivo no se borra).
-- **YouTube**: la pestaña YouTube busca y reproduce videos de YouTube adentro de la app.
+- **Radios**: radios online gratis de todo el mundo (catálogo libre radio-browser.info). Buscás por nombre o género y se pueden mandar a la tele. Mantené apretada una radio para guardarla en favoritas ★.
 - **Fondos en la tele (🖼)**: mientras suena música en la tele se ve un fondo distinto con cada tema, como en Windows Media Player. Podés usar los fondos de la app o tus fotos.
 - **Bloqueo (🔒)**: si alguien pausa, corta o pone otra cosa desde otro celu o desde el control del deco, la app vuelve a poner tu tema. Además, cada vez que abrís la app se crea un código secreto, así nadie más del Wi-Fi puede abrir tus archivos.

@@ -3,7 +3,6 @@ package com.mireproductor.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.media.AudioManager
@@ -19,10 +18,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -33,7 +28,6 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
-import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -52,7 +46,6 @@ import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.common.images.WebImage
 import org.json.JSONArray
-import java.net.URLEncoder
 
 class MainActivity : AppCompatActivity() {
 
@@ -70,14 +63,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPlay: Button
     private lateinit var tabMusica: Button
     private lateinit var tabVideos: Button
-    private lateinit var tabYoutube: Button
+    private lateinit var tabRadios: Button
     private lateinit var buscar: EditText
     private lateinit var btnAgregar: Button
     private lateinit var vacio: TextView
     private lateinit var lista: ListView
-    private lateinit var web: WebView
-    private lateinit var pantallaCompleta: FrameLayout
-    private lateinit var btnYtTele: Button
     private lateinit var adaptador: ArrayAdapter<Media>
     private lateinit var volumen: SeekBar
     private lateinit var txtVolumen: TextView
@@ -92,7 +82,10 @@ class MainActivity : AppCompatActivity() {
     private var filtro = ""
     private var cola: List<Media> = emptyList()
     private var pos = -1
-    private var youtubeCargado = false
+    // Radios online
+    private var favoritas: MutableList<Media> = mutableListOf()
+    private var resultadosRadio: List<Media> = emptyList()
+    private var radiosCargadas = false
 
     // ---------- Reproducción ----------
     private var player: MediaPlayer? = null
@@ -118,9 +111,6 @@ class MainActivity : AppCompatActivity() {
     private var misFondos: MutableList<Uri> = mutableListOf()
     private var fondoSig = 0
 
-    // Pantalla completa de YouTube
-    private var vistaCompleta: View? = null
-    private var avisoCompleta: WebChromeClient.CustomViewCallback? = null
 
     private val actual: Media? get() = cola.getOrNull(pos)
     private val remoto: RemoteMediaClient?
@@ -168,15 +158,11 @@ class MainActivity : AppCompatActivity() {
         btnPlay = findViewById(R.id.btnPlay)
         tabMusica = findViewById(R.id.tabMusica)
         tabVideos = findViewById(R.id.tabVideos)
-        tabYoutube = findViewById(R.id.tabYoutube)
+        tabRadios = findViewById(R.id.tabRadios)
         buscar = findViewById(R.id.buscar)
         btnAgregar = findViewById(R.id.btnAgregar)
         vacio = findViewById(R.id.vacio)
         lista = findViewById(R.id.lista)
-        web = findViewById(R.id.web)
-        pantallaCompleta = findViewById(R.id.pantallaCompleta)
-        btnYtTele = findViewById(R.id.btnYtTele)
-        btnYtTele.setOnClickListener { mandarYoutubeALaTele() }
         volumen = findViewById(R.id.volumen)
         txtVolumen = findViewById(R.id.txtVolumen)
         audio = getSystemService(AUDIO_SERVICE) as AudioManager
@@ -206,6 +192,7 @@ class MainActivity : AppCompatActivity() {
 
         // Tus listas y tus fondos
         todos = Elegidos.cargar(this)
+        favoritas = Radios.favoritas(this)
         cargarFondos()
 
         // Servidor para que el deco pueda leer tus archivos y tus fondos
@@ -240,7 +227,7 @@ class MainActivity : AppCompatActivity() {
                 val m = getItem(position) ?: return v
                 val esActual = actual?.let { it.clave == m.clave } == true
                 v.findViewById<TextView>(R.id.nombre).apply {
-                    text = m.titulo
+                    text = if (m.esRadio && favoritas.any { it.clave == m.clave }) "★ " + m.titulo else m.titulo
                     setTextColor(color(if (esActual) R.color.coral else R.color.texto))
                 }
                 v.findViewById<TextView>(R.id.detalle).text = m.detalle
@@ -254,7 +241,7 @@ class MainActivity : AppCompatActivity() {
             reproducir()
         }
         lista.setOnItemLongClickListener { _, _, i, _ ->
-            mostrados.getOrNull(i)?.let { preguntarQuitar(it) }
+            mostrados.getOrNull(i)?.let { if (it.esRadio) alternarFavorita(it) else preguntarQuitar(it) }
             true
         }
 
@@ -264,7 +251,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnAnt).setOnClickListener { anterior() }
         tabMusica.setOnClickListener { cambiarPestana(MUSICA) }
         tabVideos.setOnClickListener { cambiarPestana(VIDEOS) }
-        tabYoutube.setOnClickListener { cambiarPestana(YOUTUBE) }
+        tabRadios.setOnClickListener { cambiarPestana(RADIOS) }
         btnAgregar.setOnClickListener {
             agregandoVideos = pestana == VIDEOS
             try {
@@ -274,9 +261,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Buscador: filtra tu lista, o busca en YouTube en la pestaña YouTube
+        // Buscador: filtra tu lista, o busca radios online en la pestaña Radios
         buscar.doAfterTextChanged {
-            if (pestana != YOUTUBE) {
+            if (pestana != RADIOS) {
                 filtro = it?.toString().orEmpty().trim()
                 refrescarLista()
             }
@@ -284,8 +271,8 @@ class MainActivity : AppCompatActivity() {
         buscar.setOnEditorActionListener { _, accion, ev ->
             val enter = accion == EditorInfo.IME_ACTION_SEARCH ||
                 (ev?.keyCode == KeyEvent.KEYCODE_ENTER && ev.action == KeyEvent.ACTION_DOWN)
-            if (enter && pestana == YOUTUBE) {
-                buscarEnYoutube(buscar.text.toString())
+            if (enter && pestana == RADIOS) {
+                buscarRadios(buscar.text.toString())
                 true
             } else enter
         }
@@ -300,21 +287,6 @@ class MainActivity : AppCompatActivity() {
                 irA(s.progress.toLong())
             }
         })
-
-        prepararYoutube()
-
-        // Botón Atrás: cierra pantalla completa, vuelve atrás en YouTube, o sale
-        onBackPressedDispatcher.addCallback(this) {
-            when {
-                vistaCompleta != null -> salirPantallaCompleta()
-                pestana == YOUTUBE && web.canGoBack() -> web.goBack()
-                else -> {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                    isEnabled = true
-                }
-            }
-        }
 
         cambiarPestana(MUSICA)
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -336,7 +308,6 @@ class MainActivity : AppCompatActivity() {
         soltarRemoto()
         castCtx?.sessionManager?.removeSessionManagerListener(oyenteSesion, CastSession::class.java)
         pararLocal()
-        web.destroy()
         if (!seguirEnLaTele) {
             stopService(Intent(this, KeepAliveService::class.java))
             App.servidor?.stop()
@@ -349,47 +320,33 @@ class MainActivity : AppCompatActivity() {
 
     private fun cambiarPestana(p: Int) {
         pestana = p
-        val yt = p == YOUTUBE
         pintarPestana(tabMusica, p == MUSICA)
         pintarPestana(tabVideos, p == VIDEOS)
-        pintarPestana(tabYoutube, yt)
+        pintarPestana(tabRadios, p == RADIOS)
 
-        lista.visibility = if (yt) View.GONE else View.VISIBLE
-        web.visibility = if (yt) View.VISIBLE else View.GONE
-        actualizarBotonYoutube()
-        btnAgregar.visibility = if (yt) View.GONE else View.VISIBLE
-        // En YouTube se esconde el reproductor para dejarle lugar al video
-        tarjeta.visibility = if (yt) View.GONE else View.VISIBLE
-        if (yt) cajaVideo.visibility = View.GONE
-        else if (!transmitiendo && actual?.esVideo == true && (player == null)) cajaVideo.visibility = View.VISIBLE
-
+        btnAgregar.visibility = if (p == RADIOS) View.GONE else View.VISIBLE
         buscar.setText("")
         filtro = ""
         buscar.hint = when (p) {
-            YOUTUBE -> "Buscar en YouTube…"
+            RADIOS -> "Buscar radio o género (cumbia, rock…)"
             VIDEOS -> "Buscar en tus videos…"
             else -> "Buscar en tu música…"
         }
-
-        if (yt) {
-            // Si sonaba algo en el celu, lo pausamos para que no se mezcle con YouTube
-            if (!transmitiendo) {
-                player?.let { if (it.isPlaying) it.pause() }
-                if (video.isPlaying) video.pause()
-                pintarPlay()
-            }
-            if (!youtubeCargado) {
-                web.loadUrl("https://m.youtube.com")
-                youtubeCargado = true
-            }
-            vacio.visibility = View.GONE
-        } else {
-            pausarYoutube()
-            refrescarLista()
-        }
+        refrescarLista()
+        if (p == RADIOS && !radiosCargadas) buscarRadios("")
     }
 
     private fun refrescarLista() {
+        if (pestana == RADIOS) {
+            // Primero tus favoritas, después lo que encontró la búsqueda
+            mostrados = favoritas + resultadosRadio.filter { r -> favoritas.none { it.clave == r.clave } }
+            adaptador.clear()
+            adaptador.addAll(mostrados)
+            vacio.visibility = if (mostrados.isEmpty()) View.VISIBLE else View.GONE
+            vacio.text = if (radiosCargadas) "No encontré radios. Probá con otro nombre o género."
+            else "Buscando radios…"
+            return
+        }
         val base = if (pestana == VIDEOS) videos else musica
         mostrados = if (filtro.isEmpty()) base
         else base.filter { it.titulo.contains(filtro, true) || it.detalle.contains(filtro, true) }
@@ -447,115 +404,32 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    // ---------- YouTube adentro de la app ----------
+    // ---------- Radios online ----------
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun prepararYoutube() {
-        web.setBackgroundColor(color(R.color.fondo))
-        web.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            loadWithOverviewMode = true
-            useWideViewPort = true
-        }
-        web.webViewClient = object : WebViewClient() {
-            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                super.doUpdateVisitedHistory(view, url, isReload)
-                actualizarBotonYoutube()
-            }
-
-            override fun onPageFinished(view: WebView, url: String?) {
-                super.onPageFinished(view, url)
-                actualizarBotonYoutube()
-            }
-
-            override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
-                val u = req.url
-                val host = u.host.orEmpty()
-                val esYoutube = (u.scheme == "https" || u.scheme == "http") && (
-                    host.endsWith("youtube.com") || host.endsWith("youtu.be") ||
-                        host.endsWith("google.com") || host.endsWith("gstatic.com") ||
-                        host.endsWith("googlevideo.com") || host.endsWith("ytimg.com")
-                    )
-                // Todo lo que no sea YouTube (o links para abrir otras apps) queda bloqueado
-                return !esYoutube
-            }
-        }
-        web.webChromeClient = object : WebChromeClient() {
-            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-                if (vistaCompleta != null) { callback.onCustomViewHidden(); return }
-                vistaCompleta = view
-                avisoCompleta = callback
-                pantallaCompleta.addView(view, FrameLayout.LayoutParams(-1, -1))
-                pantallaCompleta.visibility = View.VISIBLE
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            }
-
-            override fun onHideCustomView() = salirPantallaCompleta()
-        }
-    }
-
-    private fun salirPantallaCompleta() {
-        vistaCompleta?.let { pantallaCompleta.removeView(it) }
-        vistaCompleta = null
-        pantallaCompleta.visibility = View.GONE
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        avisoCompleta?.onCustomViewHidden()
-        avisoCompleta = null
-    }
-
-    private fun buscarEnYoutube(texto: String) {
-        val q = texto.trim()
-        if (q.isEmpty()) return
-        web.loadUrl("https://m.youtube.com/results?search_query=" + URLEncoder.encode(q, "UTF-8"))
-        youtubeCargado = true
+    private fun buscarRadios(texto: String) {
+        radiosCargadas = false
+        resultadosRadio = emptyList()
+        refrescarLista()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(buscar.windowToken, 0)
         buscar.clearFocus()
-    }
-
-    /** Saca el código del video de la página de YouTube que estás viendo. */
-    private fun idVideoYoutube(): String? {
-        val u = Uri.parse(web.url ?: return null)
-        u.getQueryParameter("v")?.takeIf { it.isNotBlank() }?.let { return it }
-        val partes = u.pathSegments
-        val i = partes.indexOf("shorts")
-        if (i >= 0 && i + 1 < partes.size) return partes[i + 1]
-        return null
-    }
-
-    private fun actualizarBotonYoutube() {
-        btnYtTele.visibility =
-            if (pestana == YOUTUBE && idVideoYoutube() != null) View.VISIBLE else View.GONE
-    }
-
-    /**
-     * YouTube no deja que otras apps manden sus videos a la tele,
-     * así que lo pasamos a la app de YouTube (desde el mismo segundo) y ella lo transmite.
-     */
-    private fun mandarYoutubeALaTele() {
-        val id = idVideoYoutube() ?: return
-        web.evaluateJavascript(
-            "(function(){var v=document.querySelector('video');if(!v)return 0;v.pause();return Math.floor(v.currentTime);})()"
-        ) { r ->
-            val seg = r?.trim('"')?.toDoubleOrNull()?.toInt() ?: 0
-            val link = "https://www.youtube.com/watch?v=$id" + if (seg > 0) "&t=${seg}s" else ""
-            val abrir = Intent(Intent.ACTION_VIEW, Uri.parse(link))
-            try {
-                startActivity(Intent(abrir).setPackage("com.google.android.youtube"))
-                aviso("Si no arranca en la tele, tocá el botón de transmitir en YouTube y elegí el Flow")
-            } catch (_: Exception) {
-                try { startActivity(abrir) } catch (_: Exception) { aviso("Instalá la app de YouTube para mandarlo a la tele") }
+        Thread {
+            val encontradas = Radios.buscar(texto)
+            runOnUiThread {
+                resultadosRadio = encontradas
+                radiosCargadas = true
+                if (pestana == RADIOS) refrescarLista()
+                if (encontradas.isEmpty() && texto.isBlank()) aviso("No pude cargar las radios. ¿Tenés internet?")
             }
-        }
+        }.start()
     }
 
-    private fun pausarYoutube() {
-        if (!youtubeCargado) return
-        web.evaluateJavascript(
-            "document.querySelectorAll('video').forEach(function(v){v.pause()})", null
-        )
+    private fun alternarFavorita(m: Media) {
+        val ya = favoritas.any { it.clave == m.clave }
+        if (ya) favoritas.removeAll { it.clave == m.clave } else favoritas.add(0, m)
+        Radios.guardarFavoritas(this, favoritas)
+        refrescarLista()
+        aviso(if (ya) "Quitada de tus favoritas" else "★ Guardada en tus favoritas")
     }
 
     // ---------- Fondos de pantalla para la tele ----------
@@ -641,17 +515,16 @@ class MainActivity : AppCompatActivity() {
     private fun reproducir(desde: Long = 0L) {
         val m = actual ?: return
         titulo.text = m.titulo
-        tTot.text = tiempo(m.duracion)
+        tTot.text = if (m.esRadio) "EN VIVO" else tiempo(m.duracion)
         barra.max = m.duracion.toInt().coerceAtLeast(1)
         barra.progress = 0
-        pausarYoutube()
         if (transmitiendo) transmitir(m, desde) else local(m)
         adaptador.notifyDataSetChanged()
     }
 
     private fun local(m: Media) {
         pararLocal()
-        estado.text = "Sonando en el celu"
+        estado.text = if (m.esRadio) "Radio en el celu" else "Sonando en el celu"
         if (m.esVideo) {
             cajaVideo.visibility = View.VISIBLE
             video.keepScreenOn = true
@@ -693,7 +566,7 @@ class MainActivity : AppCompatActivity() {
         }
         val srv = App.servidor(this)
         val base = "http://$ip:${Servidor.PUERTO}/${srv.secreto}/"
-        val url = base + m.clave
+        val url = if (m.esRadio) m.uri.toString() else base + m.clave
         esperado = url
         quieroPausa = false
         ultimaPos = desde
@@ -704,7 +577,7 @@ class MainActivity : AppCompatActivity() {
         ).apply {
             putString(MediaMetadata.KEY_TITLE, m.titulo)
             if (!m.esVideo) {
-                if (m.detalle.isNotEmpty()) putString(MediaMetadata.KEY_ARTIST, m.detalle)
+                if (m.detalle.isNotEmpty()) putString(MediaMetadata.KEY_ARTIST, if (m.esRadio) "📻 " + m.detalle else m.detalle)
                 putString(MediaMetadata.KEY_ALBUM_TITLE, "App by Matías")
                 // Fondo de pantalla: uno distinto con cada tema
                 val n = cantidadFondos()
@@ -717,7 +590,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val info = MediaInfo.Builder(url)
-            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setStreamType(if (m.esRadio) MediaInfo.STREAM_TYPE_LIVE else MediaInfo.STREAM_TYPE_BUFFERED)
             .setContentType(m.mime)
             .setMetadata(datos)
             .build()
@@ -725,7 +598,7 @@ class MainActivity : AppCompatActivity() {
             MediaLoadRequestData.Builder()
                 .setMediaInfo(info)
                 .setAutoplay(true)
-                .setCurrentTime(desde)
+                .setCurrentTime(if (m.esRadio) 0L else desde)
                 .build()
         )
         terminado = null
@@ -819,7 +692,7 @@ class MainActivity : AppCompatActivity() {
     private val oyenteProgreso = RemoteMediaClient.ProgressListener { p, d ->
         if (p > 0) ultimaPos = p
         if (!arrastrando) {
-            if (d > 0) {
+            if (d > 0 && actual?.esRadio != true) {
                 barra.max = d.toInt()
                 tTot.text = tiempo(d)
             }
@@ -992,6 +865,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val MUSICA = 0
         const val VIDEOS = 1
-        const val YOUTUBE = 2
+        const val RADIOS = 2
     }
 }

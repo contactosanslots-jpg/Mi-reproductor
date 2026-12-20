@@ -20,9 +20,10 @@ data class Media(
     val tam: Long,
     val mime: String,
     val esVideo: Boolean,
+    val esRadio: Boolean = false,
 ) {
-    /** Clave que usa el servidor: "a123" para música, "v123" para video. */
-    val clave: String get() = (if (esVideo) "v" else "a") + id
+    /** Clave que usa el servidor: "a123" para música, "v123" para video, "r123" para radios. */
+    val clave: String get() = (if (esRadio) "r" else if (esVideo) "v" else "a") + id
 
     fun aJson(): JSONObject = JSONObject()
         .put("id", id)
@@ -33,6 +34,7 @@ data class Media(
         .put("tam", tam)
         .put("mime", mime)
         .put("video", esVideo)
+        .put("radio", esRadio)
 
     companion object {
         fun deJson(o: JSONObject) = Media(
@@ -44,6 +46,7 @@ data class Media(
             tam = o.optLong("tam", 0L),
             mime = o.optString("mime", "audio/mpeg"),
             esVideo = o.optBoolean("video", false),
+            esRadio = o.optBoolean("radio", false),
         )
     }
 }
